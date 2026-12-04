@@ -28,4 +28,6 @@ normalization, so that all three years are loaded once from a single CSV file. I
 `price_clipped`, `price_clipped_normalized` and `price_normalized`. The details of the preparation are documented at
 the top of the script.
 
-The simulator currently reads `spotmarket_reduced_quarters_2023.csv` (`egridlv_gym/envs/base_gym.py`).
+The simulator reads the joint file `spotmarket_reduced_quarters_2023_2024_2025.csv` (`egridlv_gym/envs/splits.py`, `PRICE_FILE`); the price of
+step t of an episode with price year y is row offset(y) + t, with the offsets 0 (2023), 35 040 (2024) and 70 176 (2025).
+`spotmarket_reduced_quarters_2023.csv` is the price file of earlier versions.

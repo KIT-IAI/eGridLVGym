@@ -20,25 +20,17 @@ from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 # , DummyVecEnv
-from stable_baselines3.common.callbacks import EvalCallback
 from utils.seed_wrapper import get_seeded_env_fn
 from utils.episode_kpi_wrapper import EpisodeKpiWrapper, KPI_KEYS
+from utils.validation import ValidationCallback, make_validation_env
+from utils import run_protocol
+from egridlv_gym.envs import splits
 
 # Output roots, defaults ./models and ./results (e.g. EGRIDLV_MODELS_ROOT=models/run_a,
 # EGRIDLV_TRAIN_ROOT=results/run_a)
 MODELS_ROOT = os.environ.get("EGRIDLV_MODELS_ROOT", "models")
 TRAIN_ROOT = os.environ.get("EGRIDLV_TRAIN_ROOT", "results")
 
-
-class EvalAtStartCallback(EvalCallback):
-    """EvalCallback that additionally evaluates once before the first update (timestep 0 in evaluations.npz)."""
-
-    def _on_training_start(self) -> None:
-        super()._on_training_start()
-        n_calls, eval_freq = self.n_calls, self.eval_freq
-        self.n_calls, self.eval_freq = 0, 1
-        self._on_step()
-        self.n_calls, self.eval_freq = n_calls, eval_freq
 
 # Logging configuration
 logging.basicConfig(
@@ -48,13 +40,14 @@ logger = logging.getLogger(__name__)
 logger.debug(f"sys.argv: {sys.argv}")
 
 
-def select_model(algorithm, env):
+def select_model(algorithm, env, seed=None):
     """
     Returns a preconfigured RL model based on the selected algorithm and environment.
 
     Parameters:
         algorithm (str): Name of the RL algorithm ('ppo', 'sac', 'td3', etc.).
         env (gym.Env): Environment for training.
+        seed (int): Seed of the algorithm (torch, numpy, action space); the same as the training environments.
 
     Returns:
         BaseAlgorithm: Initialized RL model instance.
@@ -70,8 +63,8 @@ def select_model(algorithm, env):
             verbose=1,
             stats_window_size=10,
             use_sde=True,
-            batch_size=96,
-            n_steps=96 * 7,
+            n_steps=96 * 7,   # one episode per environment; batch_size: library default 64
+            seed=seed,
         )
     elif algorithm == "sac":
         model = SAC(
@@ -79,7 +72,8 @@ def select_model(algorithm, env):
             env,
             verbose=1,
             stats_window_size=10,
-            learning_starts=96,
+            learning_starts=96 * 7 * env.num_envs,   # one week per environment (num_timesteps counts all envs)
+            seed=seed,
             use_sde=True,
         )
     elif algorithm == "ddpg":
@@ -87,7 +81,8 @@ def select_model(algorithm, env):
             "MlpPolicy",
             env,
             verbose=1,
-            learning_starts=96,
+            learning_starts=96 * 7 * env.num_envs,   # one week per environment (num_timesteps counts all envs)
+            seed=seed,
         )
     elif algorithm == "td3":
         model = TD3(
@@ -95,7 +90,8 @@ def select_model(algorithm, env):
             env,
             verbose=1,
             stats_window_size=10,
-            learning_starts=96,
+            learning_starts=96 * 7 * env.num_envs,   # one week per environment (num_timesteps counts all envs)
+            seed=seed,
         )
     elif algorithm == "a2c":
         model = A2C(
@@ -104,6 +100,7 @@ def select_model(algorithm, env):
             verbose=1,
             use_sde=True,
             stats_window_size=10,
+            seed=seed,
         )
     elif algorithm == "tqc":
         model = TQC(
@@ -112,7 +109,8 @@ def select_model(algorithm, env):
             verbose=1,
             stats_window_size=10,
             use_sde=True,
-            learning_starts=96,
+            learning_starts=96 * 7 * env.num_envs,   # one week per environment (num_timesteps counts all envs)
+            seed=seed,
         )
     elif algorithm == "trpo":
         model = TRPO(
@@ -121,17 +119,16 @@ def select_model(algorithm, env):
             verbose=1,
             stats_window_size=10,
             use_sde=True,
-            n_steps=96 * 7,
-            batch_size=96,
+            n_steps=96 * 7,   # one episode per environment; batch_size: library default 128
+            seed=seed,
         )
     elif algorithm == "recurrent_ppo":
         model = RecurrentPPO(
             "MlpLstmPolicy",
             env,
             verbose=1,
-            stats_window_size=10,
-            n_steps=96,
-            batch_size=96,
+            stats_window_size=10,   # n_steps and batch_size: library defaults 128 / 128
+            seed=seed,
         )
     elif algorithm == "ppo_tuned":
         policy_kwargs = dict(
@@ -157,6 +154,7 @@ def select_model(algorithm, env):
             vf_coef=0.2546142404500582,
             sde_sample_freq=8,
             policy_kwargs=policy_kwargs,
+            seed=seed,
         )
     else:
         logger.error(f"Invalid algorithm name: {algorithm}")
@@ -187,7 +185,8 @@ if __name__ == "__main__":
         help="The use case to train on.",
     )
     parser.add_argument(
-        "--seed", type=int, default=42, help="The seed for the environment."
+        "--seed", type=int, required=True,
+        help="Run seed: algorithm (torch, numpy, action space) and training environments (seed + env index).",
     )
     parser.add_argument(
         "--eval-freq",
@@ -213,7 +212,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--eval-at-start",
         action="store_true",
-        help="Also evaluate the untrained policy at timestep 0 (first point of the learning curve).",
+        help="Also validate the untrained policy at timestep 0 (first point of the learning curve).",
     )
     parser.add_argument(
         "--run-name",
@@ -287,37 +286,33 @@ if __name__ == "__main__":
     )  # /train_{args.num_envs}_{algorithm_name}_{args.seed}
 
     # Select model based on algorithm
-    model = select_model(algorithm, train_env)
+    model = select_model(algorithm, train_env, seed=args.seed)
 
-    # Evaluation environments setup
-    eval_env = make_vec_env(
-        get_seeded_env_fn(env_name, seed=42),
+    # Validation: every --eval-freq episodes on the 30 validation episodes (10 weeks x 3 price years), deterministic,
+    # fixed seed per episode, in separate processes (utils/validation.py)
+    val_env = make_validation_env(
+        env_name,
         n_envs=args.num_envs,
-        env_kwargs={
-            "training": True,
-            "render_mode": None,
-            "curtailment_cost_scaling": args.curtailment_scaling,
-            "reward_variant": args.reward_variant,
-        },
-        vec_env_cls=SubprocVecEnv,
-        wrapper_class=EpisodeKpiWrapper,
+        env_kwargs={"curtailment_cost_scaling": args.curtailment_scaling, "reward_variant": args.reward_variant},
     )
-
-    eval_env = VecMonitor(
-        eval_env,
-        filename=f"{TRAIN_ROOT}/{run_dir}/eval_env_logs/{args.num_envs}_{algorithm_name}_{args.seed}",
-        info_keywords=KPI_KEYS,
-    )
-
-    # Evaluation callback setup
-    eval_callback = (EvalAtStartCallback if getattr(args, "eval_at_start", False) else EvalCallback)(
-        eval_env,
-        best_model_save_path=f"{MODELS_ROOT}/{run_dir}/best_{algorithm_name}/",
+    eval_callback = ValidationCallback(
+        val_env,
         eval_freq=max(eval_freq // args.num_envs, 1),
-        deterministic=True,
-        render=False,
-        n_eval_episodes=11 * args.num_envs,
-        log_path=f"{TRAIN_ROOT}/{run_dir}/eval_logs/{args.num_envs}_{algorithm_name}_{args.seed}",
+        save_dir=f"{MODELS_ROOT}/{run_dir}/best_{algorithm_name}/",
+        log_csv=f"{TRAIN_ROOT}/{run_dir}/eval_logs/{args.num_envs}_{algorithm_name}_{args.seed}_validation.csv",
+        recurrent=algorithm == "recurrent_ppo",
+        eval_at_start=getattr(args, "eval_at_start", False),
+    )
+    run_protocol.write(
+        f"{TRAIN_ROOT}/{run_dir}/run_protocol/{algorithm_name}_{args.seed}.json",
+        script="train.py", args=vars(args), env_name=env_name, run_seed=args.seed,
+        train_env_seeds=[args.seed + i for i in range(args.num_envs)],
+        validation_episode_seeds=[splits.episode_seed("validation", e) for e in range(30)],
+        validation_interval_episodes=args.eval_freq, validation_episodes=30,
+        model_kwargs={k: getattr(model, k, None) for k in ("learning_rate", "gamma", "batch_size", "n_steps",
+                      "learning_starts", "buffer_size", "use_sde", "seed")},
+        policy_kwargs=str(getattr(model, "policy_kwargs", None)),
+        activation_fn=str(getattr(model.policy, "activation_fn", None)),
     )
 
     logger.info(f"Starting '{algorithm}' training for {args.episodes} episodes.")

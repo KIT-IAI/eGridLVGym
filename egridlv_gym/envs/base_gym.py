@@ -38,6 +38,7 @@ class BaseElectricGym(gym.Env):
         reward_variant="default",
         mo_penalty_objective=False,
         split=None,
+        hp_penalty_scaling=20.0,
     ):
         """
         Base class for the electric grid environment.
@@ -81,6 +82,9 @@ class BaseElectricGym(gym.Env):
             If True, the environment applies noise to the observations.
         enable_shielding: bool, optional
             If True, the environment enables the shielding using the rule based controller for reactive power control.
+        hp_penalty_scaling: float, optional
+            Weight of the heat pump penalty in the reward (default 20; 1 is the original reward). The penalty itself
+            (deviation of the heat pump power over its window beyond P_max, in MW) is logged unweighted in info.
         split: str, optional
             Episode set outside training: "test" (default) or "validation", see egridlv_gym/envs/splits.py. Training
             draws a training week and a price year at random; validation and test run through their 30 episodes
@@ -99,7 +103,9 @@ class BaseElectricGym(gym.Env):
         # reactive power cost and the line term of "qu": l1_qu, bowl_qu, hinge_qu, step_qu, count_qu
         # "<variant>_l10": line term weighted by 10, for bowl_qu and l1_qu; "default_l10" is the default
         # voltage term plus 10 times the line term (no reactive power cost)
-        if reward_variant not in ("default", "qu", "band", "band_q", "bowl_qu_l10", "l1_qu_l10", "default_l10") + tuple(f"{k}_qu" for k in self.VOLTAGE_SHAPES):
+        # "default_q": default (quadratic) voltage term plus the PV reactive power cost; "default_qu": plus the line
+        # term as well, i.e. the default voltage term with the same additional terms as the "<shape>_qu" variants
+        if reward_variant not in ("default", "qu", "band", "band_q", "default_q", "default_qu", "bowl_qu_l10", "l1_qu_l10", "default_l10") + tuple(f"{k}_qu" for k in self.VOLTAGE_SHAPES):
             raise ValueError(f"Invalid reward variant: {reward_variant}")
         self.reward_variant = reward_variant
         self.forecast_horizon = forecast_horizon
@@ -229,6 +235,7 @@ class BaseElectricGym(gym.Env):
 
         self.economic_scaling = economic_scaling
         self.voltage_cost_scaling = voltage_scaling
+        self.hp_penalty_scaling = hp_penalty_scaling
         self.load_cost_scaling = load_scaling
         self.energy_loss_cost_scaling = energy_loss_scaling
         self.ev_flexibility_scaling = ev_flexibility_scaling
@@ -354,15 +361,17 @@ class BaseElectricGym(gym.Env):
         self.gridMgr.assign_profiles(timestep=self.t)
         observation = self._get_observation()
         truncated = self._check_if_done()
+        # device penalties enter the reward with factor 2; the heat pump penalty additionally with hp_penalty_scaling
+        weighted = dict(penalties, hp_penalty=penalties["hp_penalty"] * self.hp_penalty_scaling)
         if self.mo:
             if self.use_case == "economic" and not self.mo_penalty_objective:
                 reward = np.array([val for key, val in rewards.items()])
             else:
-                penalty_sum = sum([val for key, val in penalties.items()])
+                penalty_sum = sum([val for key, val in weighted.items()])
                 reward = np.array([val for key, val in rewards.items()])
                 reward = np.append(reward, -penalty_sum * 2)
         else:
-            penalty_sum = sum([val for key, val in penalties.items()]) * 2
+            penalty_sum = sum([val for key, val in weighted.items()]) * 2
             reward_sum = sum([val for key, val in rewards.items()])
             reward = reward_sum - penalty_sum
         if terminated:
@@ -531,7 +540,12 @@ class BaseElectricGym(gym.Env):
         elif self.use_case == "voltage":
             rewards["voltage"] = self._get_voltage_reward()
             rewards["curtailment"] = self._get_pv_curtailment_cost()
-            if self.reward_variant != "default":
+            if self.reward_variant in ("default_q", "default_qu"):
+                v = self._get_voltage_reward() + self._get_pv_reactive_power_cost()
+                if self.reward_variant == "default_qu":
+                    v += self._get_line_overload_reward()
+                rewards["voltage"] = v
+            elif self.reward_variant != "default":
                 variant, line_weight = self.reward_variant, 1.0
                 if variant.endswith("_l10"):
                     variant, line_weight = variant[:-4], 10.0

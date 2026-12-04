@@ -204,10 +204,11 @@ if __name__ == "__main__":
         "--reward-variant",
         type=str,
         default="default",
-        choices=["default", "qu", "band", "band_q", "l1_qu", "bowl_qu", "hinge_qu", "step_qu", "count_qu", "bowl_qu_l10", "l1_qu_l10", "default_l10"],
+        choices=["default", "qu", "band", "band_q", "default_q", "default_qu", "l1_qu", "bowl_qu", "hinge_qu", "step_qu", "count_qu", "bowl_qu_l10", "l1_qu_l10", "default_l10"],
         help="Reward variant: default (original reward); combined use case: qu (dead-band voltage term, line term "
         "above 80 %, PV reactive power cost); voltage use case: band, band_q, qu, l1_qu, bowl_qu, hinge_qu, step_qu, "
-        "count_qu and *_l10 (line term weighted by 10).",
+        "count_qu, default_q (default voltage term + PV reactive power cost), default_qu (+ line term above 80 %) and "
+        "*_l10 (line term weighted by 10).",
     )
     parser.add_argument(
         "--eval-at-start",
@@ -313,6 +314,9 @@ if __name__ == "__main__":
                       "learning_starts", "buffer_size", "use_sde", "seed")},
         policy_kwargs=str(getattr(model, "policy_kwargs", None)),
         activation_fn=str(getattr(model.policy, "activation_fn", None)),
+        reward_weights={"voltage_scaling": val_env.get_attr("voltage_cost_scaling")[0],
+                        "hp_penalty_scaling": val_env.get_attr("hp_penalty_scaling")[0],
+                        "reward_variant": args.reward_variant},
     )
 
     logger.info(f"Starting '{algorithm}' training for {args.episodes} episodes.")

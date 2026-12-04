@@ -9,7 +9,7 @@
 
 <h1 align="center">Multi-Objective Reinforcement Learning with Shielding for Control and Safety in Power Grids</h1>
 
-**⚠️ Note**: _Last update on 08.11.2026_
+**⚠️ Note**: _Last update on 04.12.2026_
 
 This repository contains the Python implementation of our paper: **Multi-Objective
 Reinforcement Learning with Shielding for Control and Safety in Power Grids**.
@@ -193,8 +193,8 @@ arguments:
 | `--episodes`            | int   | `10`             | integer                                                                      | Number of episodes to train for (8000 in the paper).      |
 | `--num-envs`            | int   | `4`              | integer                                                                      | Number of environments to run in parallel.                |
 | `--usecase`             | str   | `household-economic` | `household-economic`, `feeder-economic`, `feeder-voltage`, `feeder-combined` | The use case to train on.                             |
-| `--seed`                | int   | `42`             | `0`–`inf`                                                                    | Random number generator seed.                             |
-| `--eval-freq`           | int   | `500`            |                                                                              | Evaluation frequency (in number of episodes).             |
+| `--seed`                | int   | required         | `0`–`inf`                                                                    | Run seed: algorithm and training environments (seed + env index). |
+| `--eval-freq`           | int   | `500`            |                                                                              | Validation interval in episodes; each validation runs the 30 validation episodes without exploration and keeps `best_model` (highest mean reward) and `best_model_realprice` (score with the real price). |
 | `--curtailment-scaling` | float | `1.0`            | Float                                                                        | Scaling factor for the curtailment reward.                |
 | `--reward-variant`      | str   | `default`        | `default`, `qu`, `band`, `band_q`, `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`, `bowl_qu_l10`, `l1_qu_l10`, `default_l10` | Reward variant: `default` is the original reward; `feeder-combined`: `qu` (voltage term only outside the Q(U) dead band 0.97-1.03 p.u., line term above 80 %, PV reactive power cost); `feeder-voltage`: `band`, `band_q`, `qu` and the penalty shapes `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`; `*_l10`: line term weighted by 10. |
 | `--run-name`            | str   | use case         | string                                                                       | Folder name under `models/` and `results/`, so that runs with different settings do not overwrite each other. |
@@ -208,7 +208,7 @@ extreme values, the state of charge of the vehicles at departure and the sums of
 ##### **3.1a Example Training - Using Command Line**:
 
 ```bash
-python train.py --algorithm sac --episodes 8000 --num-envs 4 --usecase feeder-combined
+python train.py --algorithm sac --episodes 8000 --num-envs 4 --usecase feeder-combined --seed 42
 ```
 
 ##### **3.1b Example Training - Using SLURM**:
@@ -226,12 +226,12 @@ following arguments:
 | Argument                         | Type | Default Value                                  | Choices                                                                                                                     | Help                                                                                   |
 | -------------------------------- | ---- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `--algorithm`                    | str  | `ppo`                                          | `ppo`, `ppo_tuned`, `sac`, `td3`, `ddpg`, `a2c`, `tqc`, `trpo`, `recurrent_ppo`, `sac_curtailment_scaled`, `td3_curtailment_scaled`, `tqc_curtailment_scaled`, `baseline`, `baseline_price_window`, `baseline_voltage` | RL algorithm to evaluate (from stable_baselines3, sb3_contrib, or rule-based control). |
-| `--envs`                         | int  | `4`                                            | `1`,`2`,`3`,`4`                                                                                                             | Number of parallel environments to run. Must match the training setup.                 |
+| `--envs`                         | int  | `4`                                            | `1`,`2`,`3`,`4`                                                                                                             | Not used any more: the evaluation runs one environment. |
 | `--no-normalization`             | bool | `False`                                        | `True`, `False`                                                                                                             | Disable environment normalization (useful for rule-based controllers).                 |
 | `--usecase`                      | str  | `feeder-combined`                              | `household-economic`, `feeder-economic`, `feeder-voltage`, `feeder-combined`                                                | The use case to evaluate.                                                              |
 | `--obs-space`                    | str  | `box`                                          | `box`, `dict`                                                                                                               | Observation space: `box` (default) or `dict` (e.g., for RBC).                          |
 | `--folder`                       | str  | `./models/feeder-combined/best_a2c/best_model` | `Path`                                                                                                                      | Optional path to the model folder.                                                     |
-| `--seed`                         | int  | `58`                                           | `0`–`inf`                                                                                                                   | Random seed for the environment.                                                       |
+| `--seed`                         | int  | `58`                                           | `0`–`inf`                                                                                                                   | Base seed: test episode e (0 to 29) uses seed + e. |
 | `--enable_shielding`             | bool | `False`                                        | `True`, `False`                                                                                                             | Enable reactive power control (shielding).                                             |
 | `--enforce_hard_grid_constraint` | bool | `False`                                        | `True`, `False`                                                                                                             | Enforce critical grid constraints (e.g., transformer load).                            |
 

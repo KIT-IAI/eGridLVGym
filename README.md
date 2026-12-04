@@ -68,7 +68,10 @@ The following environments (problem settings) are available:
   stability, and efficiency, while also incorporating penalties for soft constraint
   violations. These objectives are combined into a single reward function for
   single-objective (SORL) environments, or returned as a vector for multi-objective
-  (MORL) environments.
+  (MORL) environments. Since December 2026 the voltage term of `feeder-combined` is
+  weighted by 5 (`voltage_scaling`) and the heat pump penalty by 20 (`hp_penalty_scaling`),
+  so that both have about the mean size of the loading term; `voltage_scaling=1` and
+  `hp_penalty_scaling=1` give the original reward.
 - **Power Flow Calculation**: The environment contains a power flow simulation
   (PandaPower) to model the grid's electrical behavior, including voltage, component
   loading, and line losses. This allows detailed analysis of grid constraints and
@@ -196,7 +199,7 @@ arguments:
 | `--seed`                | int   | required         | `0`–`inf`                                                                    | Run seed: algorithm and training environments (seed + env index). |
 | `--eval-freq`           | int   | `500`            |                                                                              | Validation interval in episodes; each validation runs the 30 validation episodes without exploration and keeps `best_model` (highest mean reward) and `best_model_realprice` (score with the real price). |
 | `--curtailment-scaling` | float | `1.0`            | Float                                                                        | Scaling factor for the curtailment reward.                |
-| `--reward-variant`      | str   | `default`        | `default`, `qu`, `band`, `band_q`, `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`, `bowl_qu_l10`, `l1_qu_l10`, `default_l10` | Reward variant: `default` is the original reward; `feeder-combined`: `qu` (voltage term only outside the Q(U) dead band 0.97-1.03 p.u., line term above 80 %, PV reactive power cost); `feeder-voltage`: `band`, `band_q`, `qu` and the penalty shapes `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`; `*_l10`: line term weighted by 10. |
+| `--reward-variant`      | str   | `default`        | `default`, `qu`, `band`, `band_q`, `default_q`, `default_qu`, `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`, `bowl_qu_l10`, `l1_qu_l10`, `default_l10` | Reward variant: `default` is the original reward; `feeder-combined`: `qu` (voltage term only outside the Q(U) dead band 0.97-1.03 p.u., line term above 80 %, PV reactive power cost); `feeder-voltage`: `band`, `band_q`, `qu`, `default_q` (default voltage term + PV reactive power cost), `default_qu` (+ line term) and the penalty shapes `l1_qu`, `bowl_qu`, `hinge_qu`, `step_qu`, `count_qu`; `*_l10`: line term weighted by 10. |
 | `--run-name`            | str   | use case         | string                                                                       | Folder name under `models/` and `results/`, so that runs with different settings do not overwrite each other. |
 
 The monitor files of the training and of the periodic evaluation (`<run>/train_env_logs/`, `<run>/eval_env_logs/`)

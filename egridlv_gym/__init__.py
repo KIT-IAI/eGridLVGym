@@ -28,14 +28,16 @@ register(
     id="eGridLV-feeder-combined-v0",
     entry_point="egridlv_gym.envs:BaseElectricGym",
     max_episode_steps=96 * 7,
-    kwargs={"use_case": "combined", "grid": "single_feeder"},
+    # voltage term weighted by 5 (2026-12-04): same mean size as the loading term, and the default voltage term gets the
+    # scale of the voltage reward shapes, f(0.1) = 5; voltage_scaling=1 gives the original reward
+    kwargs={"use_case": "combined", "grid": "single_feeder", "voltage_scaling": 5},
 )
 
 register(
     id="mo-eGridLV-feeder-combined-v0",
     entry_point="egridlv_gym.envs:BaseElectricGym",
     max_episode_steps=96 * 7,
-    kwargs={"mo": True, "use_case": "combined", "grid": "single_feeder"},
+    kwargs={"mo": True, "use_case": "combined", "grid": "single_feeder", "voltage_scaling": 5},
 )
 
 register(

@@ -129,6 +129,8 @@ def train_capql_agent(env_name, episodes=1000, wandb_log=False, ref_point=None, 
         validation_interval_episodes=eval_freq, validation_episodes=VALIDATION_EPISODES,
         validation_episode_seeds=[splits.episode_seed("validation", e) for e in range(VALIDATION_EPISODES)],
         validation_policy_weight=w_policy.tolist(), validation_scalarization="sum of the reward vector",
+        reward_weights={"voltage_scaling": eval_env.unwrapped.voltage_cost_scaling,
+                        "hp_penalty_scaling": eval_env.unwrapped.hp_penalty_scaling},
         capql_kwargs={k: getattr(agent, k, None) for k in ("learning_rate", "gamma", "tau", "batch_size",
                       "buffer_size", "learning_starts", "gradient_updates", "alpha", "net_arch")},
     )

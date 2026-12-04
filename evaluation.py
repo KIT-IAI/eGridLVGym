@@ -59,6 +59,7 @@ def run_experiment(
     folder="./models/feeder-combined/best_trpo/best_model.zip",
     enforce_hard_grid_constraint=False,
     per_week_seed=False,
+    pv_scaling=1.0,
 ):
     if folder is None:
         folder = f"./models/{usecase}/{algorithm}"
@@ -154,6 +155,7 @@ def run_experiment(
             "enable_shielding": enable_shielding,
             "enforce_trafo_limit": enforce_hard_grid_constraint,
             "transformer_threshold": 84.5,
+            "pv_scaling": pv_scaling,
         },
         vec_env_cls=DummyVecEnv,
     )
@@ -178,9 +180,9 @@ def run_experiment(
         model.set_env(env)                # training (rule-based controllers need it)
     run_protocol.write(
         f"{RESULTS_ROOT}/{usecase}/run_protocol/eval_{'shield_' if enable_shielding else ''}"
-        f"{'hard_' if enforce_hard_grid_constraint else ''}{algorithm}.json",
+        f"{'hard_' if enforce_hard_grid_constraint else ''}{algorithm}{f'_pv{pv_scaling:g}' if pv_scaling != 1.0 else ''}.json",
         script="evaluation.py", model_path=folder, algorithm=algorithm, usecase=usecase,
-        enable_shielding=enable_shielding, enforce_trafo_limit=enforce_hard_grid_constraint,
+        enable_shielding=enable_shielding, enforce_trafo_limit=enforce_hard_grid_constraint, pv_scaling=pv_scaling,
         test_episodes=[{"episode": e, "week": w, "price_year": y, "seed": splits.episode_seed("test", e, base=seed)}
                        for e, (w, y) in enumerate(splits.episodes("test"))],
     )
@@ -273,6 +275,8 @@ def run_experiment(
             output_path = f"{RESULTS_ROOT}/{usecase}/evaluations/hard_eval_{algorithm}.csv"
         else:
             output_path = f"{RESULTS_ROOT}/{usecase}/evaluations/eval_{algorithm}.csv"
+    if pv_scaling != 1.0:   # scaled evaluations do not overwrite the normal ones
+        output_path = output_path.replace(".csv", f"_pv{pv_scaling:g}.csv")
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     # Save the DataFrame to a CSV file
     eval_episode_data.to_csv(output_path)
@@ -339,6 +343,10 @@ if __name__ == "__main__":
         help="One environment, test week set explicitly and seed + week per week (reproducible per week, independent of the order).",
     )
     parser.add_argument(
+        "--pv-scaling", type=float, default=1.0,
+        help="Factor on all PV profiles (e.g. 1.5); the output file gets the suffix _pv<factor>.",
+    )
+    parser.add_argument(
         "--enforce_hard_grid_constraint",
         default=False,
         action="store_true",
@@ -363,6 +371,7 @@ if __name__ == "__main__":
         folder=args.folder,
         enforce_hard_grid_constraint=args.enforce_hard_grid_constraint,
         per_week_seed=args.per_week_seed,
+        pv_scaling=args.pv_scaling,
     )
     end_time = datetime.now()
     duration = end_time - start_time

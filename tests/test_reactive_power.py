@@ -226,10 +226,10 @@ def test_pv_full_power_written_q_has_vde_sign():
     assert net.sgen.at[0, "q_mvar"] < 0      # over-voltage -> underexcited -> absorption
 
 
-@pytest.mark.parametrize("p_rel", [0.05, 0.10, 0.15, 0.20])
+@pytest.mark.parametrize("p_rel", [0.02, 0.05, 0.09])
 @pytest.mark.parametrize("v", [0.92, 1.08])
 def test_pv_low_power_range(p_rel, v):
-    """Low-power range according to VDE-AR-N 4105:2026-03: for P/P_Emax <= 0.2, |Q| <= 10 % of P_Emax (= S_n)."""
+    """Low-power range according to VDE-AR-N 4105:2026-03 (type 2): for P/P_Emax < 0.1, |Q| <= 10 % of P_Emax (= S_n)."""
     net, c = run_pv_qu(v, p_rel)
     assert abs(c.q_mvar) == pytest.approx(0.10 * c.max_p_mw, rel=1e-6)
 
@@ -239,6 +239,13 @@ def test_pv_no_reactive_power_without_feed_in(v):
     """According to VDE-AR-N 4105:2026-03 reactive power is provided during feed-in only; P = 0 -> Q = 0."""
     net, c = run_pv_qu(v, 0.0)
     assert c.q_mvar == 0.0
+
+
+@pytest.mark.parametrize("p_rel", [0.10, 0.15, 0.20])
+def test_pv_outside_low_power_range(p_rel):
+    """From P/P_Emax = 0.1 on the Q(V) value is no longer capped at 10 % of P_Emax (type 2, < instead of <=)."""
+    net, c = run_pv_qu(0.92, p_rel)
+    assert abs(c.q_mvar) > 0.10 * c.max_p_mw
 
 
 def test_pv_low_power_range_norm_pemax():

@@ -243,7 +243,7 @@ class HouseholdGridManager(GridManager):
 
         min_max_normalizer = np.vectorize(min_max_normalize)
         if normalize:
-            load = min_max_normalizer(load, 0, self.max_sgen)
+            load = min_max_normalizer(load, 0, self.max_load_p)  # was max_sgen
             sgen = min_max_normalizer(sgen, 0, self.max_sgen)
             hp_p = min_max_normalizer(hp_p, 0, self.max_hp_p)
 

@@ -39,6 +39,7 @@ class BaseElectricGym(gym.Env):
         mo_penalty_objective=False,
         split=None,
         hp_penalty_scaling=20.0,
+        pv_scaling=1.0,
     ):
         """
         Base class for the electric grid environment.
@@ -85,6 +86,10 @@ class BaseElectricGym(gym.Env):
         hp_penalty_scaling: float, optional
             Weight of the heat pump penalty in the reward (default 20; 1 is the original reward). The penalty itself
             (deviation of the heat pump power over its window beyond P_max, in MW) is logged unweighted in info.
+        pv_scaling: float, optional
+            Factor on all PV profiles (default 1), e.g. 1.5 to train or evaluate under scaled PV feed-in. The
+            normalization of the PV observation keeps the original maximum, as for a policy trained on the original
+            profiles.
         split: str, optional
             Episode set outside training: "test" (default) or "validation", see egridlv_gym/envs/splits.py. Training
             draws a training week and a price year at random; validation and test run through their 30 episodes
@@ -105,7 +110,9 @@ class BaseElectricGym(gym.Env):
         # voltage term plus 10 times the line term (no reactive power cost)
         # "default_q": default (quadratic) voltage term plus the PV reactive power cost; "default_qu": plus the line
         # term as well, i.e. the default voltage term with the same additional terms as the "<shape>_qu" variants
-        if reward_variant not in ("default", "qu", "band", "band_q", "default_q", "default_qu", "bowl_qu_l10", "l1_qu_l10", "default_l10") + tuple(f"{k}_qu" for k in self.VOLTAGE_SHAPES):
+        # "default_qut": default_qu plus the transformer with the same form as the lines (own summand
+        # max(0, loading - 80) / 20), for comparison with default_qu only
+        if reward_variant not in ("default", "qu", "band", "band_q", "default_q", "default_qu", "default_qut", "bowl_qu_l10", "l1_qu_l10", "default_l10") + tuple(f"{k}_qu" for k in self.VOLTAGE_SHAPES):
             raise ValueError(f"Invalid reward variant: {reward_variant}")
         self.reward_variant = reward_variant
         self.forecast_horizon = forecast_horizon
@@ -148,6 +155,9 @@ class BaseElectricGym(gym.Env):
         else:
             raise ValueError("Invalid use case: ", use_case)
         self.gridMgr = self.create_grid(grid)
+        self.pv_scaling = float(pv_scaling)
+        if self.pv_scaling != 1.0:   # scaled PV feed-in; max_sgen (observation normalization) stays the original
+            self.gridMgr.sgen_profiles = self.gridMgr.sgen_profiles * self.pv_scaling
 
         pv_obs_dim, load_obs_dim, storage_obs_dim, ev_obs_dim, hp_obs_dim = (
             self.gridMgr.get_observation_space()
@@ -540,10 +550,12 @@ class BaseElectricGym(gym.Env):
         elif self.use_case == "voltage":
             rewards["voltage"] = self._get_voltage_reward()
             rewards["curtailment"] = self._get_pv_curtailment_cost()
-            if self.reward_variant in ("default_q", "default_qu"):
+            if self.reward_variant in ("default_q", "default_qu", "default_qut"):
                 v = self._get_voltage_reward() + self._get_pv_reactive_power_cost()
-                if self.reward_variant == "default_qu":
+                if self.reward_variant in ("default_qu", "default_qut"):
                     v += self._get_line_overload_reward()
+                if self.reward_variant == "default_qut":
+                    v += self._get_trafo_overload_reward()
                 rewards["voltage"] = v
             elif self.reward_variant != "default":
                 variant, line_weight = self.reward_variant, 1.0
@@ -610,6 +622,11 @@ class BaseElectricGym(gym.Env):
         current of reactive power becomes visible where the line binds."""
         line_load = np.asarray(self.gridMgr.get_line_loading(), dtype=float)
         return -float(np.sum(np.maximum(0.0, line_load - start)) / span) * self.load_cost_scaling
+
+    def _get_trafo_overload_reward(self, start=80.0, span=20.0):
+        """Reward variant "default_qut": transformer loading above 80 %, same form as the line term, own summand."""
+        trafo_load = np.asarray(self.gridMgr.get_transformer_loading(), dtype=float)
+        return -float(np.sum(np.maximum(0.0, trafo_load - start)) / span) * self.load_cost_scaling
 
     def _get_pv_reactive_power_cost(self, weight=0.5):
         """Reward variant "qu": cost of PV reactive power use (losses, inverter stress), relative to the rating."""

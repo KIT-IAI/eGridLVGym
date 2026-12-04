@@ -21,10 +21,12 @@ class PVController:
         self.p_sign = -1
         if self.sn_mva > 0.0046:
             self.min_cos_phi = 0.9
-            self.reactive_power_performance_limit = 0.200
+            # VDE-AR-N 4105:2026-03, 5.7.2.3, Bild 6: type 2 (inverter) 0.1; 0.2 applies to type 1 only
+            self.reactive_power_performance_limit = 0.1
         else:
             self.min_cos_phi = 0.95
-            self.reactive_power_performance_limit = 0.200
+            # VDE-AR-N 4105:2026-03, 5.7.2.3, Bild 6: type 2 (inverter) 0.1; 0.2 applies to type 1 only
+            self.reactive_power_performance_limit = 0.1
         self.available_reactive_power = self.calc_allowed_reactive_power(
             self.min_cos_phi
         )
@@ -113,7 +115,7 @@ class PVController:
 
         The active power is kept and the reactive power Q = P tan(phi) is taken from the headroom of the inverter
         rating S_n; P is reduced only if sqrt(P^2 + Q^2) would exceed S_n (as in voltage_reactive_q_control).
-        Low-power range (P / S_n <= 0.2): |Q| <= 10 % of P_Emax.
+        Low-power range (P / S_n < 0.1): |Q| <= 10 % of P_Emax.
 
         Convention: sgen table of pandapower = generator convention; overexcited (injection) +q, underexcited
         (absorption) -q.
@@ -125,7 +127,7 @@ class PVController:
         p_av = min(self.p_mw, self.sn_mva)
         tan_phi = np.sqrt(max(1.0 - cos_phi**2, 0.0)) / cos_phi
         q_abs = min(p_av * tan_phi, self.norm_max_q_mvar * self.sn_mva)
-        if p_av / self.sn_mva <= self.reactive_power_performance_limit:
+        if p_av / self.sn_mva < self.reactive_power_performance_limit:
             # low-power range: at most 10 % of P_Emax
             q_abs = min(q_abs, 0.10 * self.max_p_mw)
         # sign of Q from the excitation mode (generator convention)
@@ -149,7 +151,7 @@ class PVController:
         power limit, while saving unbounded reactive power values for potential
         future usage or analysis.
         Low Power Range Condition:
-            For the range 0 <= Pmom/PEmax < 0.2, the reactive power should not exceed
+            For the range 0 <= Pmom/PEmax < 0.1, the reactive power should not exceed
             10%/20% of the maximum active power.
         Args:
             net --  egrid
@@ -170,7 +172,7 @@ class PVController:
         # Calculate momentary apparent power by given normalized real power and reactive power.
         self.mom_sn_mva = np.sqrt(self.norm_p_mw**2 + self.norm_q_mvar**2)
         # Check Low Power Range Condition
-        if np.abs(self.norm_mom_p_mw) <= self.reactive_power_performance_limit:
+        if np.abs(self.norm_mom_p_mw) < self.reactive_power_performance_limit:
             # Store the unbounded reactive power value
             self.raw_norm_q_mvar = self.norm_q_mvar
 

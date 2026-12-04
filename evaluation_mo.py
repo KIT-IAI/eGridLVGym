@@ -8,6 +8,9 @@ import numpy as np
 
 import egridlv_gym  # noqa: F401  (registers the eGridLV environments)
 # import mo_gymnasium as mo_gym
+from egridlv_gym.envs import splits
+
+N_TEST = len(splits.episodes("test"))
 # from morl_baselines.common.evaluation import seed_everything
 from morl_baselines.multi_policy.capql.capql import CAPQL
 from utils.seed_wrapper import get_seeded_mo_env_fn
@@ -59,7 +62,7 @@ def weight_scaling_experiment(
         render_mode=None, training=False, rule_based_voltage=rule_based_voltage
     )
 
-    model = CAPQL(env, log=False, learning_starts=96, batch_size=96)
+    model = CAPQL(env, log=False)
     model.load(path=model_path)
     observation, info = env.reset()
 
@@ -123,9 +126,11 @@ def weight_scaling_experiment(
         reward_cost = 0
         reward_flexibility = 0
 
-        for iteration in range(11):
+        for iteration in range(N_TEST):   # 30 test episodes, fixed seed per episode (egridlv_gym/envs/splits.py)
             truncated = False
             logging.info(f"Running iteration {iteration}")
+            observation, info = env.reset(seed=splits.episode_seed("test", iteration, base=seed),
+                                          options={"episode": iteration})
             while not truncated:
                 action = model.eval(observation, w=weight)
                 observation, rewards, terminated, truncated, info = env.step(action)
@@ -133,14 +138,12 @@ def weight_scaling_experiment(
                 reward_cost = reward_cost + rewards[0]
                 reward_flexibility = reward_flexibility + rewards[1]
 
-                if truncated:
-                    observation, info = env.reset()
         weights_results.append(
             {
                 "weight_cost": weight[0],
                 "weight_flexibility": weight[1],
-                "reward_cost": reward_cost / 11,
-                "reward_flexibility": reward_flexibility / 11,
+                "reward_cost": reward_cost / N_TEST,
+                "reward_flexibility": reward_flexibility / N_TEST,
             }
         )
         logging.debug(f"Current result: {weights_results[-1]}")
@@ -184,13 +187,13 @@ def run_experiment(
         render_mode=None, training=False, rule_based_voltage=rule_based_voltage
     )
 
-    model = CAPQL(env, log=False, learning_starts=96, batch_size=96)
+    model = CAPQL(env, log=False)
     model.load(path=model_path)
 
     global_result = []
     observation, info = env.reset()
 
-    for iteration in range(11):
+    for iteration in range(N_TEST):
         result = []
         cumulative_reward = 0
         reward_cost = 0
@@ -199,9 +202,9 @@ def run_experiment(
 
         truncated = False
         logging.info(f"Running iteration {iteration}")
-        if per_week_seed:   # test week `iteration`, seed + week, as evaluation.py --per-week-seed
-            env.unwrapped.test_counter = iteration
-            observation, info = env.reset(seed=seed + iteration)
+        # test episode `iteration` (week, price year) with its fixed seed; --per-week-seed is a no-op now
+        observation, info = env.reset(seed=splits.episode_seed("test", iteration, base=seed),
+                                      options={"episode": iteration})
         while not truncated:
             action = model.eval(observation, w=weight)
             observation, rewards, terminated, truncated, info = env.step(action)

@@ -23,6 +23,8 @@ from rule_based_controller import (
     RuleBasedController,
 )
 from utils.seed_wrapper import get_seeded_env_fn
+from utils import run_protocol
+from egridlv_gym.envs import splits
 
 # Configure logging
 logging.basicConfig(
@@ -135,24 +137,27 @@ def run_experiment(
     else:
         raise ValueError("Invalid usecase")
 
-    # Initialize parallel environments
-    # per_week_seed: one environment, test week set explicitly and seed 58 + week, so that each week gets its own random sequence
+    # One environment; the 30 test episodes (10 test weeks x 3 price years, egridlv_gym/envs/splits.py) run in order,
+    # episode e with the fixed seed splits.episode_seed("test", e, base=seed) = seed + e (58 ... 87 by default), the
+    # same for every policy and the rule-based controllers. --per-week-seed is kept as a no-op for old run lists.
     env = make_vec_env(
-        env_name if per_week_seed else get_seeded_env_fn(env_name, seed),
-        n_envs=1 if per_week_seed else num_envs,
+        env_name,
+        n_envs=1,
         env_kwargs={
             "num_days": 7,
             "render_mode": None,
             "normalize": normalize,
             "observation_space": obs_space,
             "training": False,
+            "split": "test",
             "rule_based_voltage": rule_based_voltage,
             "enable_shielding": enable_shielding,
             "enforce_trafo_limit": enforce_hard_grid_constraint,
             "transformer_threshold": 84.5,
         },
-        vec_env_cls=DummyVecEnv if per_week_seed else SubprocVecEnv,
+        vec_env_cls=DummyVecEnv,
     )
+    n_episodes = len(splits.episodes("test"))
 
     logger.info("*** evaluation.py started ***")
     logger.info(f"usecase: {usecase}")
@@ -169,23 +174,29 @@ def run_experiment(
     env = VecMonitor(env, filename=log_path)
     logger.info(f"Logging VecMonitor to: {log_path}")
 
-    if not (per_week_seed and hasattr(model, "n_envs")):   # SB3 models predict with one environment; set_env would
-        model.set_env(env)                                      # require the n_envs of training (rule-based controllers need it)
+    if not hasattr(model, "n_envs"):   # SB3 models predict with one environment; set_env would require the n_envs of
+        model.set_env(env)                # training (rule-based controllers need it)
+    run_protocol.write(
+        f"{RESULTS_ROOT}/{usecase}/run_protocol/eval_{'shield_' if enable_shielding else ''}"
+        f"{'hard_' if enforce_hard_grid_constraint else ''}{algorithm}.json",
+        script="evaluation.py", model_path=folder, algorithm=algorithm, usecase=usecase,
+        enable_shielding=enable_shielding, enforce_trafo_limit=enforce_hard_grid_constraint,
+        test_episodes=[{"episode": e, "week": w, "price_year": y, "seed": splits.episode_seed("test", e, base=seed)}
+                       for e, (w, y) in enumerate(splits.episodes("test"))],
+    )
     global_result = []
     observation = env.reset()
     episode_starts = np.ones(env.num_envs, dtype=bool)
     lstm_states = None
 
     # Evaluate model
-    for iteration in range(11):
-        logger.info(f"Episode {iteration}/11")
+    for iteration in range(n_episodes):
+        logger.info(f"Episode {iteration}/{n_episodes}")
         result = []
         cumulative_reward = 0
         truncated = False
         #        observation = env.reset(seed=seed)
-        if per_week_seed:   # week `iteration` of the test split with seed + week, no other reset in between
-            env.get_attr("unwrapped")[0].test_counter = iteration
-            env.seed(seed + iteration)
+        env.set_options([{"episode": iteration, "seed": splits.episode_seed("test", iteration, base=seed)}])
         observation = env.reset()
 
         lstm_states = None
@@ -227,34 +238,8 @@ def run_experiment(
                     "action_ev_0": action.flat[1],
                     "action_hp_0": action.flat[2],
                 }
-            elif usecase == "feeder-economic":
-                actions = {
-                    "action_bes_0": action.flat[0],
-                    "action_bes_1": action.flat[1],
-                    "action_bes_2": action.flat[2],
-                    "action_ev_0": action.flat[3],
-                    "action_ev_1": action.flat[4],
-                    "action_ev_2": action.flat[5],
-                    "action_ev_3": action.flat[6],
-                    "action_hp_0": action.flat[7],
-                    "action_hp_1": action.flat[8],
-                    "action_hp_2": action.flat[9],
-                }
-            elif usecase == "feeder-voltage":
-                actions = {
-                    "action_bes_0": action.flat[0],
-                    "action_bes_1": action.flat[1],
-                    "action_bes_2": action.flat[2],
-                    "action_bes_3": action.flat[4],
-                    "action_bes_4": action.flat[5],
-                    "action_pv_0": action.flat[6],
-                    "action_pv_1": action.flat[7],
-                    "action_pv_2": action.flat[8],
-                    "action_pv_3": action.flat[9],
-                    "action_pv_4": action.flat[9],
-                }
-            elif usecase == "feeder-combined":
-                actions = {}
+            else:   # feeder use cases: every entry of the action vector
+                actions = {f"action_{i}": v for i, v in enumerate(np.asarray(action).ravel())}
             if True in done:
                 truncated = True
             # Append results to the global result list

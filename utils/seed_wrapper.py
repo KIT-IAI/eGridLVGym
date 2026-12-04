@@ -13,10 +13,10 @@ class SeedWrapper(gym.Wrapper):
         super().__init__(env)
         self._seed = seed
 
-    def reset(self, seed=None):
+    def reset(self, seed=None, options=None):
         if seed is None:
-            return self.env.reset(seed=self._seed)
-        return self.env.reset(seed=seed)
+            return self.env.reset(seed=self._seed, options=options)
+        return self.env.reset(seed=seed, options=options)
 
 
 def get_seeded_env_fn(env_id: str, seed: int):

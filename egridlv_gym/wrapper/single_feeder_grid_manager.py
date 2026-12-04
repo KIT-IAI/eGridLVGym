@@ -111,6 +111,7 @@ class SingleFeederGridManager(GridManager):
                     HeatPumpController(
                         id=load_id,
                         load=load,
+                        window_size=96,  # deviation window of 24 h, as in the household
                         power_scaling=power_scaling,
                         control_p=control_p,
                     )
@@ -299,18 +300,23 @@ class SingleFeederGridManager(GridManager):
         )
 
     def add_hp(self):
-        hp_load = self.reference_grid.load.loc[25]
-        pp.create_load(
-            net=self.grid,
-            bus=4,
-            p_mw=0,
-            q_mvar=0,
-            sn_mva=hp_load["sn_mva"],
-            name=hp_load["name"],
-            min_p_mw=hp_load["min_p_mw"],
-            max_p_mw=hp_load["max_p_mw"],
-            profile=hp_load["profile"],
-        )
+        # (reference load, bus): Air_Alternative_2 (5.3 kVA) at bus 4; Soil_Alternative_2 (4.3 kVA, LV1.101 Load 18 of a
+        # removed feeder) at bus 2, the last household of the feeder, which had no heat pump. Soil_Alternative_2 is the
+        # most frequent heat pump profile of the SimBench grid (5 of 8), 4.3 kVA lies within the sizes of the other
+        # heat pumps of the feeder (2.2 to 5.3 kVA).
+        for ref_id, bus in ((25, 4), (17, 2)):
+            hp_load = self.reference_grid.load.loc[ref_id]
+            pp.create_load(
+                net=self.grid,
+                bus=bus,
+                p_mw=0,
+                q_mvar=0,
+                sn_mva=hp_load["sn_mva"],
+                name=hp_load["name"],
+                min_p_mw=hp_load["min_p_mw"],
+                max_p_mw=hp_load["max_p_mw"],
+                profile=hp_load["profile"],
+            )
 
     def create_storages(self):
 

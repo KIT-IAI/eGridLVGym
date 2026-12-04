@@ -1,9 +1,11 @@
 # egridlv_gym/envs/base_gym.py
 import os
+import copy
 import numpy as np
 import pandas as pd
 import gymnasium as gym
 from gymnasium import spaces
+from egridlv_gym.envs import splits
 from egridlv_gym.wrapper.household_grid_manager import HouseholdGridManager
 from egridlv_gym.wrapper.single_feeder_grid_manager import SingleFeederGridManager
 
@@ -35,6 +37,7 @@ class BaseElectricGym(gym.Env):
         transformer_threshold=70.0,
         reward_variant="default",
         mo_penalty_objective=False,
+        split=None,
     ):
         """
         Base class for the electric grid environment.
@@ -78,6 +81,10 @@ class BaseElectricGym(gym.Env):
             If True, the environment applies noise to the observations.
         enable_shielding: bool, optional
             If True, the environment enables the shielding using the rule based controller for reactive power control.
+        split: str, optional
+            Episode set outside training: "test" (default) or "validation", see egridlv_gym/envs/splits.py. Training
+            draws a training week and a price year at random; validation and test run through their 30 episodes
+            (10 weeks x 3 price years) in order, or the episode given by reset(options={"episode": e}).
         """
         self.mo = mo
         # MO economic case: append -2 x device penalties as an extra objective (as voltage/combined already do);
@@ -98,7 +105,8 @@ class BaseElectricGym(gym.Env):
         self.forecast_horizon = forecast_horizon
         self.power_scaling = power_scaling
         self.training = training
-        self.test_counter = 0
+        self.split = "train" if training else (split or "test")
+        self.test_counter = 0   # next validation / test episode (0 ... 29)
         self.apply_noise = apply_noise
         self.enforce_trafo_limit = enforce_trafo_limit
         self.transformer_threshold = transformer_threshold
@@ -230,17 +238,19 @@ class BaseElectricGym(gym.Env):
         self.power_scaling = power_scaling
         self.t = 0
 
-        days = [i for i in range(3, 356, 7)]
-        eval_days = days[3::4]
-        eval_days = eval_days[:-1]
-        self.eval_days = eval_days
-        self.train_days = list(filter(lambda x: x not in eval_days, days))
+        # week split 31 / 10 / 10 and price years 2023 to 2025, defined in splits.py
+        self.train_days = [splits.WEEK_START_DAYS[w] for w in splits.TRAIN_WEEKS]
+        self.eval_days = [splits.WEEK_START_DAYS[w] for w in splits.TEST_WEEKS]
+        self.validation_days = [splits.WEEK_START_DAYS[w] for w in splits.VALIDATION_WEEKS]
+        self.episodes = None if self.split == "train" else splits.episodes(self.split)
+        self.week, self.price_year, self.price_offset, self.episode = None, None, 0, None
 
         data_dir = os.path.join(os.path.dirname(__file__), "../../data")
-        price_file = os.path.join(data_dir, "spotmarket_reduced_quarters_2023.csv")
+        price_file = os.path.join(data_dir, splits.PRICE_FILE)
         if not os.path.exists(price_file):
             raise FileNotFoundError(f"Price file not found: {price_file}")
         self.prices = pd.read_csv(price_file, index_col=0)
+        self.price_file = splits.PRICE_FILE
 
         self.max_net_power = self.gridMgr.get_max_net_power()
         self.min_net_power = self.gridMgr.get_min_net_power()
@@ -255,13 +265,24 @@ class BaseElectricGym(gym.Env):
         self.ev_target = 0.5
 
     def reset(self, seed=None, options=None):
+        options = options or {}
+        if options.get("seed") is not None:   # per-episode seed passed through a vectorized env (set_options)
+            seed = options["seed"]
         super().reset(seed=seed)
-        if self.training:
-            self.start = self.np_random.choice(self.train_days) * 96
+        if "week" in options:   # explicit week (index 0 ... 50) and price year, e.g. for scripts that set the episode
+            self.week = int(options["week"])
+            self.price_year = int(options.get("price_year", self.np_random.choice(splits.PRICE_YEARS)))
+            self.episode = None
+        elif self.training:   # draws from self.train_days (start days), which scripts may narrow
+            self.week = splits.WEEK_START_DAYS.index(int(self.np_random.choice(self.train_days)))
+            self.price_year = int(self.np_random.choice(splits.PRICE_YEARS))
+            self.episode = None
         else:
-            self.start = self.eval_days[self.test_counter] * 96
-            self.test_counter += 1
-            self.test_counter = self.test_counter % len(self.eval_days)
+            self.episode = int(options.get("episode", self.test_counter))
+            self.week, self.price_year = self.episodes[self.episode]
+            self.test_counter = (self.episode + 1) % len(self.episodes)
+        self.price_offset = splits.PRICE_YEAR_OFFSETS[self.price_year]
+        self.start = splits.WEEK_START_DAYS[self.week] * 96
         self.t = self.start
 
         self.gridMgr.reset(timestep=self.t, np_random=self.np_random)
@@ -319,12 +340,12 @@ class BaseElectricGym(gym.Env):
         Terminates only if the pandapower power flow calculation does not converge.
         Truncated is True if the episode is done because of the max number of steps.
         """
-        # Transformer overload check
+        # random numbers of this step, shared by the transformer probes and the step itself
+        random_numbers = self.np_random.random((self.gridMgr.get_controllers_count()[2], 3))
+        self.override_iterations = 0
         if self.enforce_trafo_limit:
-            action = self._enforce_trafo_constraint_if_violated(action)
-            # self.t -= 1
-        # Normales Step-Verhalten
-        terminated, penalties = self._take_action(action)
+            action = self._enforce_trafo_constraint_if_violated(action, random_numbers)
+        terminated, penalties = self._take_action(action, random_numbers)
         if terminated:
             print("PP did not converge", self.t)
         rewards = self._get_rewards()
@@ -369,102 +390,38 @@ class BaseElectricGym(gym.Env):
             )
         return gridMgr
 
-    def _enforce_trafo_constraint_if_violated(self, action):
+    def _enforce_trafo_constraint_if_violated(self, action, random_numbers):
         """
-        Enforces the transformer constraint by reducing battery actions iteratively.
-        If after max_iterations the constraint is still violated, reduce all actions once.
+        Transformer limit (hard constraint) by probing candidate actions on a copy of the grid state.
+
+        Trigger: the transformer loading of the candidate, i.e. of the policy action applied to a copy of the current
+        state with the random numbers of this step, not the loading of the previous step. If it exceeds the threshold,
+        the battery set-points are reduced by 1 % per iteration (at most 100) and each candidate is again probed on a
+        fresh copy; if the limit still holds no candidate, all set-points are reduced once by 1 %. The probes do not
+        change the environment (devices, vehicle draws, random generator); only the final action is applied, once,
+        in step(). Before this correction every reduction was applied to the environment itself.
         """
-        trafo_loading = self.gridMgr.get_transformer_loading()[0]
-        if trafo_loading <= self.transformer_threshold - 3:
-            # no constraint violation
+        def probe(candidate):
+            grid = copy.deepcopy(self.gridMgr)
+            aborted, _ = grid.step(actions=candidate, timestep=self.t, random_numbers=random_numbers)
+            return aborted, float(grid.get_transformer_loading()[0])
+
+        action = np.array(action, dtype=float, copy=True)
+        self.override_iterations = 0
+        aborted, trafo_loading = probe(action)
+        if aborted or trafo_loading <= self.transformer_threshold:
             return action
-        print(
-            f"[Hard Constraint] Transformer loading: t:{self.t} {trafo_loading:.2f}% exceeds limit. Starting reduction..."
-        )
-        battery_indices = list(
-            range(self.gridMgr.get_controllers_count()[0])
-        )  # first N p-actions
-        reduction_step = 0.99
-        max_iterations = 100
-        iteration = 0
-        if trafo_loading > self.transformer_threshold:
-            print(f"t:{self.t} action: {action}")
-
-        while trafo_loading > self.transformer_threshold and iteration < max_iterations:
+        battery_indices = list(range(self.gridMgr.get_controllers_count()[0]))  # first N p-actions
+        reduction_step, max_iterations = 0.99, 100
+        while trafo_loading > self.transformer_threshold and self.override_iterations < max_iterations:
             action[battery_indices] *= reduction_step
-            terminated_tmp, penalties = self._take_action(action)
-            if terminated_tmp:
-                print("PP did not converge", self.t)
-
-            rewards = self._get_rewards()
-            # info_tmp = self._get_info(penalties=penalties, rewards=rewards)
-            self.gridMgr.assign_profiles(timestep=self.t)
-            self.gridMgr.run_powerflow(t=self.t)
-            observation_temp = self._get_observation()
-            # truncated_temp = self._check_if_done()
-
-            if self.mo:
-                if self.use_case == "economic" and not self.mo_penalty_objective:
-                    reward = np.array([val for key, val in rewards.items()])
-                else:
-                    penalty_sum = sum([val for key, val in penalties.items()])
-                    reward = np.array([val for key, val in rewards.items()])
-                    reward = np.append(reward, -penalty_sum * 2)
-            else:
-                penalty_sum = sum([val for key, val in penalties.items()]) * 2
-                reward_sum = sum([val for key, val in rewards.items()])
-                reward = reward_sum - penalty_sum
-
-            if terminated_tmp:
-                print("Transformer check failed due to power flow convergence.")
-                print("action", action)
-                print("reward", reward)
-                print("penalties", penalties)
-                print("observation", observation_temp)
+            aborted, trafo_loading = probe(action)
+            self.override_iterations += 1
+            if aborted:
                 break
-            trafo_loading = self.gridMgr.get_transformer_loading()[0]
-            print(
-                f"[Hard Constraint] Iteration {iteration+1}: Trafo loading now {trafo_loading:.2f}%"
-            )
-            iteration += 1
-        print(f"t:{self.t} reduced_action: {action}")
-        # Fallback: reduce all actions once
-        if trafo_loading > self.transformer_threshold:
-            print(
-                f"[Hard Constraint] Still overloaded after {max_iterations} iterations. Reducing all actions."
-            )
+        if trafo_loading > self.transformer_threshold:   # fallback: reduce all set-points once
             action *= reduction_step
-            terminated_tmp, penalties = self._take_action(action)
-            rewards = self._get_rewards()
-            # info_tmp = self._get_info(penalties=penalties, rewards=rewards)
-            self.gridMgr.assign_profiles(timestep=self.t)
-            observation_temp = self._get_observation()
-            # truncated_temp = self._check_if_done()
-
-            if self.mo:
-                if self.use_case == "economic" and not self.mo_penalty_objective:
-                    reward = np.array([val for key, val in rewards.items()])
-                else:
-                    penalty_sum = sum([val for key, val in penalties.items()])
-                    reward = np.array([val for key, val in rewards.items()])
-                    reward = np.append(reward, -penalty_sum * 2)
-            else:
-                penalty_sum = sum([val for key, val in penalties.items()]) * 2
-                reward_sum = sum([val for key, val in rewards.items()])
-                reward = reward_sum - penalty_sum
-
-            if terminated_tmp:
-                print("Fallback action failed due to power flow convergence.")
-                print("action", action)
-                print("reward", reward)
-                print("penalties", penalties)
-                print("observation", observation_temp)
-
-            trafo_loading = self.gridMgr.get_transformer_loading()[0]
-            print(
-                f"[Hard Constraint] Fallback reduced trafo loading to {trafo_loading:.2f}%"
-            )
-
+            self.override_iterations += 1
         return action
 
     def _get_observation(self):
@@ -661,6 +618,8 @@ class BaseElectricGym(gym.Env):
             - sum(hp_power)
         )
         cost = net_power * self._current_price() * 0.25
+        # same term with the real (unclipped) price, logged in info for the second validation score only
+        self._price_reward_real = net_power * self._current_price(column="price") * 0.25
         return cost
 
     def _get_loading_reward(self):
@@ -731,14 +690,15 @@ class BaseElectricGym(gym.Env):
 
         return -(pv_curtailment * self.curtailment_cost_scaling)
 
-    def _take_action(self, action):
+    def _take_action(self, action, random_numbers=None):
         """
         Takes an action in the environment and returns the penalties.
-        Provides the random numbers for each stochastic component of the environment.
+        Provides the random numbers for each stochastic component of the environment (drawn here if not given).
         """
-        random_numbers = self.np_random.random(
-            (self.gridMgr.get_controllers_count()[2], 3)
-        )
+        if random_numbers is None:
+            random_numbers = self.np_random.random(
+                (self.gridMgr.get_controllers_count()[2], 3)
+            )
 
         aborted, penalties = self.gridMgr.step(
             actions=action, timestep=self.t, random_numbers=random_numbers
@@ -774,6 +734,8 @@ class BaseElectricGym(gym.Env):
         ext_power = np.array(self.gridMgr.get_ext_power(), dtype=float)
         pv_curtailment = self.gridMgr.get_pv_curtailment()
         price = self._current_price()
+        price_real = self._current_price(column="price")
+        price_reward_real = getattr(self, "_price_reward_real", 0.0) if "price" in rewards else 0.0
 
         rewards = {"reward_" + key: val for key, val in rewards.items()}
         return {
@@ -796,6 +758,11 @@ class BaseElectricGym(gym.Env):
             "voltage": voltage,
             "ext_power": ext_power,
             "price": price,
+            "price_real": price_real,
+            "reward_price_real": price_reward_real,
+            "price_year": self.price_year,
+            "week": self.week,
+            "override_iterations": getattr(self, "override_iterations", 0),
             "battery_penalty": penalties["battery_penalty"],
             "charger_penalty": penalties["charger_penalty"],
             "pv_penalty": penalties["pv_penalty"],
@@ -810,24 +777,24 @@ class BaseElectricGym(gym.Env):
         if normalize:
             price = (
                 self.prices["price_clipped_normalized"]
-                .iloc[self.t : self.t + horizon]
+                .iloc[self.price_offset + self.t : self.price_offset + self.t + horizon]
                 .values
             )
         else:
             price = (
-                self.prices["price_clipped"].iloc[self.t : self.t + horizon].values * 10
+                self.prices["price_clipped"].iloc[self.price_offset + self.t : self.price_offset + self.t + horizon].values * 10
             )
         return price.flatten()
 
-    def _current_price(self, normalize=False):
+    def _current_price(self, normalize=False, column="price_clipped"):
         """
-        Returns the current price.
+        Returns the current price (clipped by default; column="price" gives the real price, logged only).
         """
 
         if normalize:
-            price = self.prices["price_clipped_normalized"].iloc[self.t]
+            price = self.prices["price_clipped_normalized"].iloc[self.price_offset + self.t]
         else:
-            price = self.prices["price_clipped"].iloc[self.t] * 10
+            price = self.prices[column].iloc[self.price_offset + self.t] * 10
         return price
 
     def _normalize(self, value, min_val, max_val):
